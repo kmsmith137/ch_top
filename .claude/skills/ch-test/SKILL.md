@@ -4,11 +4,12 @@ description: Full test sweep (rebuild, ksgpu + pirate unit tests, chimefrb spot 
 disable-model-invocation: true
 ---
 
-Please run the full test sweep for the ch repos. Work from the worktree
-root (the directory containing ksgpu/, pirate/, pipmake/). Total expected
-runtime is roughly 2.5 hours; most of it is steps 6 and 7, and step 7 alone
-is over an hour. The per-step estimates below are wallclock times actually
-observed on cf05 -- treat them as a rough scale, not a budget: they move with
+Please run the full test sweep for the ch repos. Work from the workspace
+root: the toplevel or an xwt worktree, whichever you were started in (the
+directory containing ksgpu/, pirate/, pipmake/). Total expected runtime is
+roughly 2.5 hours; most of it is steps 6 and 7, and step 7 alone is over an
+hour. The per-step estimates below are wallclock times actually observed on
+cf05 -- treat them as a rough scale, not a budget: they move with
 the hardware and with how much the unit-test suite has grown. Run the steps IN
 ORDER -- each one gates the next. If a step fails, diagnose and fix it (see
 "Bugs" below), then rerun that step before moving on.
@@ -21,12 +22,16 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
   whose stdout you redirect to a file: python block-buffers redirected
   stdout, so log lines (including the readiness markers below) otherwise sit
   invisible in the buffer. C++ output flushes itself; python output does not.
-- Keep all scratch files (logs, pid files, config copies) in an untracked
-  location: the session scratch dir, /tmp, or pirate/plans/ (plans are
-  never git-added). Put anything you would be sorry to lose -- the logs a
-  step's verdict rests on -- in pirate/plans/. The session scratch dir does
-  NOT survive a machine reboot, and a reboot mid-sweep otherwise takes the
-  evidence for every step you have already passed with it.
+- Keep everything the sweep produces (logs, plan files, pid files, config
+  copies) in ONE directory, called $SWEEP below:
+
+      <workspace root>/pirate/plans/ch-test-<host>-<date>/
+
+  Create it first. pirate/plans/ is gitignored, and unlike /tmp or the
+  session scratch dir it survives a machine reboot, which mid-sweep would
+  otherwise take the evidence for every step you have already passed. Use
+  its absolute path: shell variables do not persist between your tool
+  calls, and some commands run from pirate/ rather than the workspace root.
 - Waiting is not a plain `sleep`: the harness BLOCKS a foreground sleep, so
   `sleep 180; check` is refused outright. To wait for something, background
   an until-loop that exits when the condition is met -- `until <check>; do
@@ -38,8 +43,8 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
 - Anything that runs longer than ~15 minutes should be DETACHED rather than
   launched as a tracked background task -- step 7 above all (~90 min):
 
-      setsid nohup env PYTHONUNBUFFERED=1 bash -c \
-          '(time CMD) > pirate/plans/step7.log 2>&1; echo "exit=$?" >> pirate/plans/step7.log' \
+      setsid nohup env PYTHONUNBUFFERED=1 SWEEP=$SWEEP bash -c \
+          '(time CMD) > $SWEEP/step7.log 2>&1; echo "exit=$?" >> $SWEEP/step7.log' \
           >/dev/null 2>&1 < /dev/null &
 
   then poll that log from later tool calls. The harness kills tracked
@@ -59,7 +64,7 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
   pattern -- `pgrep -f 'pirate_fr[b] test$'` -- which still matches the
   target but not the literal text of your own command line.
 - At the very start, record the sweep's start time -- `touch
-  $SCRATCH/sweep-start` -- so the final inventory can tell what this run
+  $SWEEP/sweep-start` -- so the final inventory can tell what this run
   created from what was already on disk.
 
 ## Helper scripts
@@ -68,7 +73,8 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
 6: launching a pipeline, checking the shutdown cascade, scanning logs, the
 truth cross-check, the production preflight, the loopback config rewrite,
 and the inventory table. Read `pirate/misc/ch_test/README.md` first; each
-script also takes --help.
+script also takes --help. Run them from the pirate/ directory, as
+`misc/ch_test/...`: the config paths they take are relative to it.
 
 Use them -- they encode two harness facts that otherwise cost a wasted
 pipeline run to rediscover (a backgrounded process does not survive across
@@ -130,7 +136,7 @@ stale-state (missing generated files, undefined symbols that clearly exist),
 run `make clean` in that repo and rebuild before treating it as a real
 compile error.
 
-Then refresh the venv's editable installs, from the worktree root:
+Then refresh the venv's editable installs, from the workspace root:
 
     xwt venv
 
@@ -249,7 +255,7 @@ Launching the persistent processes (sifter, grouper, server, fake X-engine,
 rpc_status -- each runs until interrupted):
 
 - Write a plan file and launch them with
-  `pirate/misc/ch_test/launch-pipeline.sh PLANFILE LOGDIR`, run in the
+  `misc/ch_test/launch-pipeline.sh PLANFILE LOGDIR`, run in the
   BACKGROUND (it blocks until the pipeline exits). It launches each process
   with stdout+stderr to LOGDIR/name.log and its pid in LOGDIR/name.pid,
   gates each launch on the previous process's readiness marker, watches
@@ -310,7 +316,7 @@ Cancel + shutdown cascade:
   ${PIPESTATUS[0]}, or do not pipe.
 - Send SIGINT to the sifter (the END of the pipeline) and verify the
   shutdown cascades: within a few seconds ALL five processes must exit.
-  `pirate/misc/ch_test/check-cascade.sh LOGDIR sifter` does this: it finds
+  `misc/ch_test/check-cascade.sh LOGDIR sifter` does this: it finds
   every pid (including child processes, which matters for the production
   groupers), sends the signal, reports each process's exit time, the time its
   cascade message was PRINTED, and the last few matching log lines, and checks
@@ -348,7 +354,7 @@ Offline dedisperser:
   enumerate the beam(s), process every chunk, and exit 0.
 
 What "looks reasonable" means -- check ALL of these in the logs, not just
-exit codes. `pirate/misc/ch_test/check-logs.py --logdir LOGDIR --cascade
+exit codes. `misc/ch_test/check-logs.py --logdir LOGDIR --cascade
 --acqdir NAME` mechanizes most of the list below and prints the numbers;
 `check-truth.py` does the offline-dedisperser cross-check (the last and
 fiddliest item). Both fail loudly rather than reporting a vacuous pass if a
@@ -374,7 +380,7 @@ implausible numbers is still a problem, and the numbers are the point:
   injected SNR) for EVERY truth FRB on the streamed beam inside the
   acquired chunk range -- check this explicitly, don't eyeball it:
 
-      pirate/misc/ch_test/check-truth.py --xengine-log LOGDIR/xengine.log \
+      misc/ch_test/check-truth.py --xengine-log LOGDIR/xengine.log \
           --dedisp-log DEDISP.log --beam 10 --freq-lo 400 --freq-hi 800
 
   (--freq-lo/--freq-hi are the first and last entries of zone_freq_edges in
@@ -393,15 +399,21 @@ Repeat the whole step-5 exercise using the "Running a production search
 
 - Run EVERYTHING on the same node, including the fake X-engine (ignore the
   "MUST BE ON CF00" note).
+- quick_start.md's commands use cf05's address, 10.222.3.5. On any other
+  node, replace it everywhere (sifter, fake X-engine and rpc commands) with
+  that node's own 10.222.3.x address: the preflight below prints the one the
+  rpc_ip_addrs globs resolve to (on cf00 it is 10.222.3.0).
+  cf05_production.yml itself works unchanged on cf00.
 - Environment check FIRST:
 
-      pirate/misc/ch_test/preflight-prod.py configs/frb_server/cf05_production.yml
+      misc/ch_test/preflight-prod.py configs/frb_server/cf05_production.yml
 
   It checks the check_mountpoints directories really are mountpoints, the
   ssd_dirs exist and are writable, the nfs_dir resolves ({user} needs $USER)
   and is writable, free hugepages >= num_servers * host_memory_per_server,
-  the GPUs are visible and idle, the rpc_ip_addrs globs resolve and are
-  exempt from the egress proxy, and loopback's MTU clears min_data_mtu.
+  the GPUs are visible and idle, the rpc_ip_addrs globs resolve (and are
+  exempt from the proxy, if one is configured), and loopback's MTU clears
+  min_data_mtu.
   Run it when the GPUs are actually quiet: the idleness check reports any
   resident memory, so running it while step 3 or 7 is still going produces
   a 'warn gpu N: ... MiB used' that is just the unit tests, not a real
@@ -411,8 +423,8 @@ Repeat the whole step-5 exercise using the "Running a production search
   real data network, into an UNTRACKED file (never edit the tracked
   config):
 
-      pirate/misc/ch_test/make-loopback-config.py \
-          configs/frb_server/cf05_production.yml $SCRATCH/cf05_loopback.yml
+      misc/ch_test/make-loopback-config.py \
+          configs/frb_server/cf05_production.yml $SWEEP/cf05_loopback.yml
 
   Every data_ip_addrs entry becomes 127.0.0.1 with a UNIQUE port (all
   receivers now share one IP), and everything else -- memory sizes,
@@ -457,7 +469,7 @@ Repeat the whole step-5 exercise using the "Running a production search
 - Truth cross-check as in step 5, but with the production band and a warmup
   allowance:
 
-      pirate/misc/ch_test/check-truth.py --xengine-log LOGDIR/xengine.log \
+      misc/ch_test/check-truth.py --xengine-log LOGDIR/xengine.log \
           --dedisp-log DEDISP.log --beam 100 --freq-lo 300 --freq-hi 1500 \
           --warmup 8
 
@@ -536,7 +548,7 @@ short note on the contents (file count and chunk range for an acqdir).
 Sweep BOTH nfs_dirs, and include the incidental directories (rand_write_*,
 any cancelled or naturally-expired stream), not just the two main acqdirs:
 
-    pirate/misc/ch_test/inventory.sh --since $SCRATCH/sweep-start \
+    misc/ch_test/inventory.sh --since $SWEEP/sweep-start \
         ~/pirate_toy /mnt/cs00/data/$USER
 
 --since takes the file you touched at the start of the sweep, and classifies
