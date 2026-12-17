@@ -257,7 +257,7 @@ is appropriate:
 Watch for the classes that are never constructed from python at all -- their
 instances only come out of some other call. They are easy to spot: their
 `__init__` is an inherited `wrapper_descriptor` (no `py::init(...)` in the
-binding), e.g. AssembledFrame, AssembledFrameSet, GpuDedisperserOutputs. These
+binding), e.g. AssembledFrame, AssembledFrameSet, FrbSnrMap. These
 are exactly the ones most likely to say nothing about creation, since there is no
 constructor to describe.
 
