@@ -1,14 +1,13 @@
 ---
 name: ch-test
-description: Full test sweep (rebuild, ksgpu + pirate unit tests, chimefrb spot checks, toy + production quickstart searches with offline dedispersion); ~2.5 hours
+description: Full test sweep (rebuild, ksgpu + pirate unit tests, chimefrb spot checks, toy + production quickstart searches with offline dedispersion and grouping); ~1.5 hours
 disable-model-invocation: true
 ---
 
 Please run the full test sweep for the ch repos. Work from the workspace
 root: the toplevel or an xwt worktree, whichever you were started in (the
 directory containing ksgpu/, pirate/, pipmake/). Total expected runtime is
-roughly 2.5 hours; most of it is steps 6 and 7, and step 7 alone is over an
-hour. The per-step estimates below are wallclock times actually observed on
+roughly 1.5 hours; most of it is steps 6 and 7, about half an hour each. The per-step estimates below are wallclock times actually observed on
 cf05 -- treat them as a rough scale, not a budget: they move with
 the hardware and with how much the unit-test suite has grown. Run the steps IN
 ORDER -- each one gates the next. If a step fails, diagnose and fix it (see
@@ -37,11 +36,10 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
   an until-loop that exits when the condition is met -- `until <check>; do
   sleep N; done` with run_in_background -- and let the completion
   notification wake you. Most of this sweep is waiting (a ~20 min production
-  stream, a ~10 min test suite and a ~90 min one), so get this right early
-  rather than
-  burning a tool call on the refusal.
+  stream, a ~4 min test suite and a ~27 min one), so get this right early
+  rather than burning a tool call on the refusal.
 - Anything that runs longer than ~15 minutes should be DETACHED rather than
-  launched as a tracked background task -- step 7 above all (~90 min):
+  launched as a tracked background task -- step 7 above all (~27 min):
 
       setsid nohup env PYTHONUNBUFFERED=1 SWEEP=$SWEEP bash -c \
           '(time CMD) > $SWEEP/step7.log 2>&1; echo "exit=$?" >> $SWEEP/step7.log' \
@@ -69,12 +67,14 @@ Ground rules (these mirror CLAUDE.md; they apply throughout):
 
 ## Helper scripts
 
-`pirate/misc/ch_test/` holds helpers for the mechanical parts of steps 5 and
-6: launching a pipeline, checking the shutdown cascade, scanning logs, the
-truth cross-check, the production preflight, the loopback config rewrite,
-and the inventory table. Read `pirate/misc/ch_test/README.md` first; each
-script also takes --help. Run them from the pirate/ directory, as
-`misc/ch_test/...`: the config paths they take are relative to it.
+`pirate/misc/ch_test/` holds helpers for running the unit tests in parallel
+(steps 3 and 7), and for the mechanical parts of steps 5 and 6: launching a
+pipeline, checking the shutdown cascade, the stuck-sifter check, scanning
+logs, the truth and event cross-checks, the production preflight, the loopback
+config rewrite, and the inventory table. Read `pirate/misc/ch_test/README.md`
+first; each script also takes --help or describes itself in its header. Run
+them from the pirate/ directory, as `misc/ch_test/...`: the config paths they
+take are relative to it.
 
 Use them -- they encode two harness facts that otherwise cost a wasted
 pipeline run to rediscover (a backgrounded process does not survive across
@@ -111,7 +111,7 @@ the check above and start the sweep only when both nodes read 393216.
 
 Why this is a gate and not a warning: step 6 starts two production servers
 at 'host_memory_per_server: 768 GiB' each, so a smaller pool fails that
-step's preflight -- but not until ~45 minutes in, after steps 1-5 have
+step's preflight -- but not until ~15 minutes in, after steps 1-5 have
 already been paid for. And the pool is pinned memory, so the two layouts
 leave the machine with different amounts of ordinary RAM: timings and
 memory behaviour measured under one do not carry over to the other, which
@@ -170,13 +170,15 @@ from-scratch `xwt venv --recreate` downloads (it fetches `editables`).
 (equivalently `python -m ksgpu test`). Every test must report pass and the
 command must exit 0.
 
-## Step 3: pirate quick unit tests (~10 min)
+## Step 3: pirate quick unit tests (~4 min)
 
-    cd pirate && pirate_frb test -n 10
+    cd pirate && misc/ch_test/run-unit-tests.py -n 10 $SWEEP/step3
 
-Must exit 0 with all tests passing.
+This runs all of `pirate_frb test -n 10`, split into parallel processes over
+the two GPUs. It must end with "RESULT: PASS" and exit 0. If a group fails,
+look in its log, whose first line is the command that reruns that group.
 
-## Step 4: chimefrb spot checks (~2 min)
+## Step 4: chimefrb spot checks (~2.5 min)
 
 A "spot check" runs one piece of the OLD CHIME FRB search -- the 11 repos
 in ../extern that pirate supersedes -- and compares it against pirate's
@@ -189,7 +191,7 @@ pirate/notes/chimefrb.md, appendices A and B.
 Two commands, both from the pirate/ directory:
 
     misc/chimefrb/build_oldpipe.sh                  # ~1 min
-    misc/chimefrb/spot_checks/run_spot_tests.py     # ~40 s
+    misc/chimefrb/spot_checks/run_spot_tests.py     # ~80 s
 
 The first builds the old pipeline into misc/chimefrb/oldpipe/ -- gitignored,
 per-worktree, and safe to delete and rebuild at any time. It never touches
@@ -234,10 +236,11 @@ anything.
 
 ## Step 5: toy quickstart search (~5 min)
 
-Run the "toy search" end-to-end: fake X-engine -> FRB search server ->
-grouper -> sifter, plus RPC monitoring, streaming to disk, a random-write
-RPC, a clean shutdown-cascade check, and an offline-dedisperser pass over
-the acquired data.
+Run the "toy search" end-to-end: fake X-engine -> FRB search server (with its
+grouper) -> sifter, plus RPC monitoring, streaming to disk, a random-write
+RPC, a clean shutdown-cascade check, and offline passes over the acquired
+data (dedisperser, grouper, and a replay of the saved S/N maps). Then a
+second, short run with the grouper in a separate process.
 
 Before starting:
 
@@ -251,8 +254,9 @@ Before starting:
 - Check that the ports named in the configs are free and that no stale
   pirate_frb processes are running.
 
-Launching the persistent processes (sifter, grouper, server, fake X-engine,
-rpc_status -- each runs until interrupted):
+Launching the persistent processes (sifter, server, fake X-engine, rpc_status
+-- each runs until interrupted). By default the grouper runs inside the
+server, so there is no grouper process:
 
 - Write a plan file and launch them with
   `misc/ch_test/launch-pipeline.sh PLANFILE LOGDIR`, run in the
@@ -261,12 +265,14 @@ rpc_status -- each runs until interrupted):
   gates each launch on the previous process's readiness marker, watches
   every log for errors while it waits, and writes LOGDIR/supervisor.log --
   poll that for "ALL READY" or "STARTUP FAILED". Name the processes sifter,
-  grouper, server, xengine, rpc_status, which is what check-logs.py expects.
-- Launch order is downstream-first: sifter, grouper, server, fake X-engine,
+  server, xengine, rpc_status (and grouper, in the separate-grouper run),
+  which is what check-logs.py expects.
+- Launch order is downstream-first: sifter, (grouper,) server, fake X-engine,
   then rpc_status (i.e. list them in the plan file in that order).
 - The plan file supplies the readiness markers. As of this writing they are:
     - sifter:        "waiting for grouper(s) to connect"
-    - grouper:       "waiting for FrbServer to connect"
+    - grouper:       "waiting for FrbServer to connect"  (separate-grouper
+                     run only)
     - server:        "server(s) started"  (the RPC port is not bound
                      until this line; toy init takes a few seconds)
     - fake X-engine: "FakeXEngine(s) running"
@@ -282,15 +288,15 @@ Streaming:
   quick_start.md. Save the printed acqdir name; the directory is created
   under the server's nfs_dir (printed at server startup).
 - Use `-D` (run indefinitely) rather than a `-d DURATION`. -d is in seconds
-  of DATA time, and the toy pipeline runs ~16x faster than real time, so
-  quick_start's '-d 1000' expires after only ~60 s of wallclock -- which is
-  about how long it takes to reach 2000 files and then do the random-write
-  step, so the stream tends to deactivate itself moments before you cancel
+  of DATA time, and the toy pipeline runs much faster than real time (~40x
+  on cf05), so quick_start's '-d 1000' expires after only ~25 s of wallclock
+  -- which is about how long it takes to reach 2000 files and then do the
+  random-write step, so the stream tends to deactivate itself moments before you cancel
   it, and the cancel path goes untested. With -D the stream ends only when
   you cancel it.
 - Poll rpc_show_streams every few seconds until the stream has written 2000
-  files (the "files: ... written = N" line). This takes ~30-40 seconds
-  (the toy runs ~16x faster than real time). If the count stops growing,
+  files (the "files: ... written = N" line). This takes ~15-40 seconds.
+  If the count stops growing,
   investigate.
 - Note: with fpga_seq_start=0 ("start asap"), the acqdir's first time-chunk
   index is wherever the ring buffer currently is, NOT t=0. Expected.
@@ -315,29 +321,35 @@ Cancel + shutdown cascade:
   status, not cmd's, so a failed RPC reads as a success. Use
   ${PIPESTATUS[0]}, or do not pipe.
 - Send SIGINT to the sifter (the END of the pipeline) and verify the
-  shutdown cascades: within a few seconds ALL five processes must exit.
+  shutdown cascades: within a few seconds ALL four processes must exit (five
+  in the separate-grouper run).
   `misc/ch_test/check-cascade.sh LOGDIR sifter` does this: it finds
-  every pid (including child processes, which matters for the production
-  groupers), sends the signal, reports each process's exit time, the time its
+  every pid (including child processes), sends the signal, reports each process's exit time, the time its
   cascade message was PRINTED, and the last few matching log lines, and checks
   the resources came back. Read its output against the expectations below
   rather than just its exit status.
   Expected per-process behavior (these error messages are the documented
   "errors cascade backwards" path, not failures):
     - sifter: "interrupted; shutting down", exit 0
-    - grouper: RuntimeError, sifter event not delivered
-    - server: RuntimeError, grouper Session stream closed unexpectedly
+    - server: RuntimeError from FrbSifterClient::send_events() (the sifter is
+      unreachable, or its message queue is full)
+    - in the separate-grouper run, that error comes from the grouper, and the
+      server's is a RuntimeError, "grouper Session stream closed unexpectedly"
     - fake X-engine: RuntimeError (MonitorRingbuf stream closed, or its own
       sifter send failing -- either is a valid cascade edge)
     - rpc_status: subscribe_files error, then "RPC client(s) stopped"
   Verify by PID that nothing lingers for more than ~10 seconds -- EXCEPT the
-  production server (step 6), which takes ~25 s: it prints its RuntimeError
-  within ~2 s like everything else, then spends the rest tearing down the
+  production server (step 6), which takes ~10-25 s longer: it prints its
+  RuntimeError like everything else, then spends the rest tearing down the
   1.5 TiB hugepage pool and 80 GiB of GPU memory. Judge the cascade by when
   the error is PRINTED, not when the process disappears; the toy server exits
   in ~1 s. The script's "cascade message times" block gives the print times
-  directly -- read those, and expect every process (production server
-  included) to be within a few seconds. Afterwards confirm the resources
+  directly -- read those. In the toy search they are usually ~1 s, since its
+  queue of messages to the sifter fills up at once. Otherwise a process
+  notices that the sifter is gone when a message times out, after
+  constants::sifter_timeout_ms (5 s), so expect up to ~6 s, in the toy search
+  too if its fake X-engine happens to exit first, and in the production
+  search as a rule. Afterwards confirm the resources
   actually came back (HugePages_Free in /proc/meminfo, nvidia-smi at 0 MiB).
   (If you check for leftovers with pgrep -f, remember that it matches your
   own command line -- see the ground rules for the bracket trick. Note also
@@ -347,36 +359,70 @@ Cancel + shutdown cascade:
   processes as alive. Read the state field of /proc/PID/stat and treat 'Z'
   as exited.)
 
-Offline dedisperser:
+Offline passes, on the stream's acqdir, with the SAME dedispersion config the
+toy server used (see quick_start.md). Each must exit 0. The first two are
+independent, so run them at the same time, on different GPUs (-g):
 
-- Run 'pirate_frb run offline_dedisperser' on the stream's acqdir, with the SAME
-  dedispersion config the toy server used (see quick_start.md). It must
-  enumerate the beam(s), process every chunk, and exit 0.
+1. 'pirate_frb run offline_dedisperser -G': no grouper; prints each chunk's
+   largest S/N. Input of check-truth.py.
+2. 'pirate_frb run offline_dedisperser -e $SWEEP/toy-dedisp.npz --snrmap-dir
+   $SWEEP/toy-snrmaps': runs the config's grouper, and saves its events and the
+   S/N maps (~0.7 GB). Neither output may already exist, so use new names on a
+   rerun.
+
+Then replay the saved S/N maps, twice (again independent):
+
+3. 'pirate_frb run offline_grouper -e $SWEEP/toy-replay.npz
+   $SWEEP/toy-snrmaps': the files' own grouper. Its events must be exactly
+   those of pass 2.
+4. The same with '-c configs/grouper/toy.yml' and another -e file: a python
+   grouper on the same data.
+
+Separate-grouper run:
+
+- After the main run's checks, start a second pipeline in its own log
+  directory, with the grouper in its own process: 'run server -x', and a
+  'run grouper -c configs/grouper/toy.yml' line before it in the plan file
+  (quick_start.md has both commands). Let it run for ~20 s, then SIGINT the
+  sifter and run check-cascade.sh and check-logs.py as above. No streaming
+  and no offline passes: this is only about the grouper's process boundary.
+
+Stuck-sifter check, once with each of the two plan files (~15 s each):
+
+      misc/ch_test/check-stuck-sifter.sh $SWEEP/toy.plan $SWEEP/toy-stuck
+
+- It starts the pipeline, freezes the sifter, and kills the fake X-engine, so
+  that nothing more is sent. Every other process must still notice, and exit
+  with an error after ~6 s. (The shutdown cascade above misses a process that
+  notices only when it next sends something, unless the fake X-engine happens
+  to exit first.) Not repeated at production scale.
 
 What "looks reasonable" means -- check ALL of these in the logs, not just
 exit codes. `misc/ch_test/check-logs.py --logdir LOGDIR --cascade
 --acqdir NAME` mechanizes most of the list below and prints the numbers;
-`check-truth.py` does the offline-dedisperser cross-check (the last and
-fiddliest item). Both fail loudly rather than reporting a vacuous pass if a
+`check-truth.py` and `check-events.py` do the offline cross-checks (the last
+two items). All three fail loudly rather than reporting a vacuous pass if a
 log format has changed. Read what they print -- a green exit status with
 implausible numbers is still a problem, and the numbers are the point:
 
 - server: per-chunk lines advance steadily, each well-formed and
   newline-terminated (including the FIRST per-chunk line).
-- grouper: per-chunk coarse_snr_max baseline roughly 5-9, spikes near the
-  injected SNR when an FRB is present; nevents 0 on baseline chunks,
-  >= 1 on spike chunks.
+- grouper (from the sifter's search messages; in the separate-grouper run,
+  also the grouper's own chunk lines): coarse_snr_max baseline roughly 5-9,
+  spikes near the injected SNR when an FRB is present. The bowtie reports a
+  pulse once, at its peak, so the chunks around an event can have a high
+  coarse_snr_max and no event.
 - fake X-engine: "injected FRB" lines with sane beam_id/dm/fpga_timestamp/
   snr fields, spaced by the configured gap.
 - sifter: BOTH event streams arrive -- FROM_SIMULATOR (truth) and search
-  events (grouper) -- and search detections correspond to earlier truth
+  events (grouper) -- the search messages cover consecutive chunks, and search detections correspond to earlier truth
   injections with similar beam_id and DM. (A truth message's fpga window
   can trail its events' timestamps; events are reported when scheduled.)
 - rpc_status: ring-buffer counters advance monotonically; streamed
   filenames are reported; no errors before the deliberate SIGINT.
 - rpc_show_streams: written grows, errored stays 0.
 - rpc_rand_write: filenames in its output, in rpc_status, and on disk.
-- offline dedisperser: baseline snr_max roughly 5, and a spike (near the
+- offline dedisperser (pass 1): baseline snr_max roughly 5, and a spike (near the
   injected SNR) for EVERY truth FRB on the streamed beam inside the
   acquired chunk range -- check this explicitly, don't eyeball it:
 
@@ -390,9 +436,24 @@ implausible numbers is still a problem, and the numbers are the point:
   requires a spike inside that window. Adjacent-chunk echoes are expected
   (rudimentary peak-finding), as are spikes BEFORE high-DM events
   (early-trigger trees); both are inside the window it uses.
+- offline grouper (passes 2-4): every truth FRB on the streamed beam has an
+  event with nearly its DM and arrival time, the replay's event lists are
+  exactly equal to the dedisperser run's, and the live search sent the sifter
+  the same events for that beam:
+
+      misc/ch_test/check-events.py --beam 10 \
+          --event-file $SWEEP/toy-dedisp.npz \
+          --replay-event-file $SWEEP/toy-replay.npz \
+          --xengine-log LOGDIR/xengine.log --sifter-log LOGDIR/sifter.log
+
+  The live check works because the toy server and pass 2 run the same config
+  and grouper on the same data. For pass 4, run it with only --event-file and
+  --xengine-log: every injection must match, but the toy grouper also reports
+  each pulse several times, so many events "match no injection" (a warning,
+  and expected there; for the bowtie, look into any such event).
 - Scan every log for unexpected errors/warnings from before the SIGINT.
 
-## Step 6: production quickstart search (~30-45 min)
+## Step 6: production quickstart search (~30 min)
 
 Repeat the whole step-5 exercise using the "Running a production search
 (cf00/cf05)" section of quick_start.md, with these deviations:
@@ -404,46 +465,57 @@ Repeat the whole step-5 exercise using the "Running a production search
   that node's own 10.222.3.x address: the preflight below prints the one the
   rpc_ip_addrs globs resolve to (on cf00 it is 10.222.3.0).
   cf05_production.yml itself works unchanged on cf00.
-- Environment check FIRST:
+- Make an UNTRACKED copy of the production config (never edit the tracked
+  one), with two changes:
 
-      misc/ch_test/preflight-prod.py configs/frb_server/cf05_production.yml
+      PROD=/scratch/ch_test_$(date +%F)
+      misc/ch_test/make-loopback-config.py --nfs-dir $PROD \
+          configs/frb_server/cf05_production.yml $SWEEP/cf05_loopback.yml
+
+  (1) The production config assumes the node's physical 10.x.x.x data NICs.
+  Every data_ip_addrs entry becomes 127.0.0.1 with a UNIQUE port (all
+  receivers now share one IP), so the test's data traffic stays off the
+  node's real data network.
+  (2) The acquired files (~30 GB) go to $PROD on the node's local disk instead
+  of cs00, whose load should be kept low, and cs00 is dropped from
+  check_mountpoints. Wherever quick_start.md says /mnt/cs00/data/{user}, read
+  $PROD. ($PROD must not be /scratch itself: that is one of the ssd_dirs,
+  where the server keeps temporary copies under the same names.) So this
+  sweep doesn't test production-rate writes to cs00; the toy search, whose
+  nfs_dir is in the NFS home directory, still tests writing to NFS.
+
+  Everything else -- memory sizes, ssd_dirs, MTU minimums -- is left
+  byte-identical; loopback's MTU 65536 passes min_data_mtu. The script prints
+  the lines it changed, so confirm nothing else moved. Pass the copy to
+  'run server' in place of the tracked config.
+- Then check the environment, BEFORE starting anything:
+
+      misc/ch_test/preflight-prod.py $SWEEP/cf05_loopback.yml
 
   It checks the check_mountpoints directories really are mountpoints, the
-  ssd_dirs exist and are writable, the nfs_dir resolves ({user} needs $USER)
-  and is writable, free hugepages >= num_servers * host_memory_per_server,
-  the GPUs are visible and idle, the rpc_ip_addrs globs resolve (and are
-  exempt from the proxy, if one is configured), and loopback's MTU clears
-  min_data_mtu.
+  ssd_dirs exist and are writable, the nfs_dir (here $PROD) is writable or can
+  be created and has room, free hugepages >= num_servers *
+  host_memory_per_server, the GPUs are visible and idle, the rpc_ip_addrs and
+  sifter_ip_addr globs resolve (and are exempt from the proxy, if one is
+  configured), and loopback's MTU clears min_data_mtu.
   Run it when the GPUs are actually quiet: the idleness check reports any
   resident memory, so running it while step 3 or 7 is still going produces
   a 'warn gpu N: ... MiB used' that is just the unit tests, not a real
-  problem. If anything is missing, STOP and ask the user.
-- The production config assumes the node's physical 10.x.x.x data NICs.
-  Rewrite them to loopback, so the test's data traffic stays off the node's
-  real data network, into an UNTRACKED file (never edit the tracked
-  config):
-
-      misc/ch_test/make-loopback-config.py \
-          configs/frb_server/cf05_production.yml $SWEEP/cf05_loopback.yml
-
-  Every data_ip_addrs entry becomes 127.0.0.1 with a UNIQUE port (all
-  receivers now share one IP), and everything else -- memory sizes,
-  dedispersion config, ssd/nfs dirs, check_mountpoints, MTU minimums -- is
-  left byte-identical; loopback's MTU 65536 passes min_data_mtu. The script
-  prints the lines it changed, so confirm nothing else moved. Pass the
-  rewritten filename to 'run server' in place of the tracked one. If preflight
-  reported that the rpc_ip_addrs globs do NOT resolve, re-run it with
-  --rpc-loopback and use those addresses in all rpc_* commands.
+  problem. If the address globs do NOT resolve, make the copy again with
+  --rpc-loopback too, and use those addresses for the sifter and in all rpc
+  commands. If anything else is missing, STOP and ask the user.
 - The production server takes on the order of a minute to initialize
   (async allocation of very large memory pools). Do NOT start the fake
   X-engine before the "All N server(s) started" line.
-- There are multiple servers and groupers (one per GPU). Given multiple
-  addresses, 'run toy_grouper' runs each grouper in a child subprocess; wait
-  for BOTH "waiting for FrbServer" lines before starting the server (set the
-  grouper line's count field to 2 in the plan file), and remember the
-  cascade must take down the children too (check-cascade.sh tracks child
-  pids, so they appear in its table as "grouper.child"). Give the server
+- There are two servers (one per GPU, in one process), each with its own
+  in-process grouper and its own connection to the sifter. Give the server
   line a generous timeout -- ~300 s, since production init takes a minute.
+  The separate-grouper run of step 5 is not repeated at production scale.
+- The server's 'sifter_ip_addr' is a glob for this node's 10.222.3.x address
+  (port 7500), so the sifter must listen on that address, not on 127.0.0.1.
+- Watch that the search keeps up: the grouper now shares the server's GPUs. A
+  server that can't keep up shows as a stream rate well below the one quoted
+  here, or as an error from the server or the fake X-engine.
 - Use `-D` here too, for the same reason as in step 5: the point is to
   exercise the cancel path, and only -D guarantees the stream is still
   active when you cancel it. The arithmetic for -d is given below only so
@@ -462,31 +534,40 @@ Repeat the whole step-5 exercise using the "Running a production search
   far slower, because the stream only starts filling once the ring buffer
   has caught up.
 - rpc_rand_write, cancel, cascade: as in step 5.
-- Offline dedisperser: run on the 1000-file acqdir with the dedispersion
-  config quick_start.md specifies for production acquisitions (NOTE: it
-  differs from the config the server was started with). Expect a few
-  minutes (~3 chunks/s at production scale).
-- Truth cross-check as in step 5, but with the production band and a warmup
-  allowance:
+- Offline passes: only passes 2 and 3 of step 5 (dedisperser with its grouper,
+  then the replay), on the 1000-file acqdir, with the dedispersion config
+  quick_start.md specifies for production acquisitions (NOTE: it differs from
+  the config the server was started with):
 
-      misc/ch_test/check-truth.py --xengine-log LOGDIR/xengine.log \
-          --dedisp-log DEDISP.log --beam 100 --freq-lo 300 --freq-hi 1500 \
-          --warmup 8
+      pirate_frb run offline_dedisperser -e $SWEEP/prod-dedisp.npz \
+          --snrmap-dir $PROD/prod-snrmaps $PROD/prod_stream_{date}_{time} \
+          configs/dedispersion/chord_sb2.yml
+      pirate_frb run offline_grouper -e $SWEEP/prod-replay.npz $PROD/prod-snrmaps
 
-  The two production-specific effects are already handled: a high-DM pulse
-  sweeps MANY chunks (the window extends to truth tci + sweep, computed from
-  the band edges), and a truth event within the first few chunks of the
-  acquisition may legitimately have NO spike (dedisperser warmup -- the
+  The S/N maps are ~5 GB, so they go to $PROD on the local disk, not to
+  $SWEEP, which is in the NFS home directory. Expect ~2 minutes for the
+  dedisperser (~10 chunks/s, reading files just written to the local disk; it
+  was ~3 chunks/s when they were on cs00), and ~1 minute for the replay. There is no -G pass here: it would take as
+  long again, and check-events.py checks the same thing, more strictly.
+- Event cross-check as in step 5, but without --sifter-log, since the live
+  and offline configs differ:
+
+      misc/ch_test/check-events.py --beam 100 \
+          --event-file $SWEEP/prod-dedisp.npz \
+          --replay-event-file $SWEEP/prod-replay.npz \
+          --xengine-log LOGDIR/xengine.log
+
+  A high-DM pulse sweeps MANY chunks at production scale, and one whose sweep
+  starts before the acquisition may legitimately have no matching event (the
   documented "boundary effects near the beginning of the acquisition").
-  Those are reported as "warm" and excluded from the pass/fail count, so
-  check how many there were rather than only the exit status.
+  Those are reported as "warm" and don't fail the check, so look at how many
+  there were rather than only the exit status.
 
-## Step 7: pirate full unit tests (~90 min)
+## Step 7: pirate full unit tests (~27 min)
 
-    cd pirate && pirate_frb test
+    cd pirate && misc/ch_test/run-unit-tests.py -n 100 $SWEEP/step7
 
-(the default is 100 iterations). Must exit 0 with all tests passing. Run
-this AFTER the searches so a mid-sweep failure surfaces in the cheaper
+As step 3, with the default iteration count of `pirate_frb test`. Run this AFTER the searches so a mid-sweep failure surfaces in the cheaper
 steps first, and make sure no pipeline processes are still running (the
 tests need the GPUs).
 
@@ -533,6 +614,8 @@ Finish with a complete report containing ALL of the following:
 - Pass/fail for each step, 0 through 7.
 - The timings you observed: build time, per-step durations, server init
   time, files/sec while streaming, offline chunks/sec.
+- The size of $SWEEP (the toy S/N maps are most of it). The user decides when
+  to delete it, and $PROD.
 - The acquisition inventory table (see below).
 - Every fix you made, with file references, so the user can review with
   `git diff`.
@@ -549,7 +632,7 @@ Sweep BOTH nfs_dirs, and include the incidental directories (rand_write_*,
 any cancelled or naturally-expired stream), not just the two main acqdirs:
 
     misc/ch_test/inventory.sh --since $SWEEP/sweep-start \
-        ~/pirate_toy /mnt/cs00/data/$USER
+        ~/pirate_toy $PROD
 
 --since takes the file you touched at the start of the sweep, and classifies
 each row as "this sweep" or "pre-existing" -- both nfs_dirs usually hold
@@ -559,7 +642,7 @@ Format:
 
     | Path                                            | Size | Contents                    |
     |-------------------------------------------------|------|-----------------------------|
-    | /mnt/cs00/data/{user}/prod_stream_{date}_{time}  | 28G  | 1014 files, chunks 29-1042  |
+    | /scratch/ch_test_{date}/prod_stream_{date}_{time} | 28G  | 1014 files, chunks 29-1042  |
     | ~/pirate_toy/toy_stream_{date}_{time}            | 337M | 3913 files, chunks 2435-6347|
     | ~/pirate_toy/rand_write_{date}_{time}            | 180K | 2 files                     |
 
