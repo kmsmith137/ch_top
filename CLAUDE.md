@@ -88,4 +88,5 @@ CRITICAL: things not to do:
      and `xwt merge-up`). Don't run the xwt commands that change branches,
      worktrees or clones: xwt merge-up, rebase-down, new, delete, init,
      add-repo. (xwt status, diff and venv are fine.)
-   - NEVER pull/push to the github remote (I'll do this by hand).
+   - Only pull/push to the github remote when I explicitly ask. Pull with
+     `git pull --ff-only`, and never force-push.
