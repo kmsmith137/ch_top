@@ -365,14 +365,14 @@ independent, so run them at the same time, on different GPUs (-g):
 
 1. 'pirate_frb run offline_dedisperser -G': no grouper; prints each chunk's
    largest S/N. Input of check-truth.py.
-2. 'pirate_frb run offline_dedisperser -e $SWEEP/toy-dedisp.npz --snrmap-dir
+2. 'pirate_frb run offline_dedisperser -e $SWEEP/toy-dedisp.asdf --snrmap-dir
    $SWEEP/toy-snrmaps': runs the config's grouper, and saves its events and the
    S/N maps (~0.7 GB). Neither output may already exist, so use new names on a
    rerun.
 
 Then replay the saved S/N maps, twice (again independent):
 
-3. 'pirate_frb run offline_grouper -e $SWEEP/toy-replay.npz
+3. 'pirate_frb run offline_grouper -e $SWEEP/toy-replay.asdf
    $SWEEP/toy-snrmaps': the files' own grouper. Its events must be exactly
    those of pass 2.
 4. The same with '-c configs/grouper/toy.yml' and another -e file: a python
@@ -437,20 +437,21 @@ implausible numbers is still a problem, and the numbers are the point:
   (rudimentary peak-finding), as are spikes BEFORE high-DM events
   (early-trigger trees); both are inside the window it uses.
 - offline grouper (passes 2-4): every truth FRB on the streamed beam has an
-  event with nearly its DM and arrival time, the replay's event lists are
-  exactly equal to the dedisperser run's, and the live search sent the sifter
-  the same events for that beam:
+  event with nearly its DM and arrival time, the replay's events are exactly
+  equal to the dedisperser run's, and the live search sent the sifter the same
+  events for that beam:
 
       misc/ch_test/check-events.py --beam 10 \
-          --event-file $SWEEP/toy-dedisp.npz \
-          --replay-event-file $SWEEP/toy-replay.npz \
+          --event-file $SWEEP/toy-dedisp.asdf --snrmap-dir $SWEEP/toy-snrmaps \
+          --replay-event-file $SWEEP/toy-replay.asdf \
           --xengine-log LOGDIR/xengine.log --sifter-log LOGDIR/sifter.log
 
   The live check works because the toy server and pass 2 run the same config
-  and grouper on the same data. For pass 4, run it with only --event-file and
-  --xengine-log: every injection must match, but the toy grouper also reports
-  each pulse several times, so many events "match no injection" (a warning,
-  and expected there; for the bowtie, look into any such event).
+  and grouper on the same data. For pass 4, run it with only --event-file,
+  --snrmap-dir and --xengine-log: every injection must match, but the toy
+  grouper also reports each pulse several times, so many events "match no
+  injection" (a warning, and expected there; for the bowtie, look into any such
+  event).
 - Scan every log for unexpected errors/warnings from before the SIGINT.
 
 ## Step 6: production quickstart search (~30 min)
@@ -539,10 +540,10 @@ Repeat the whole step-5 exercise using the "Running a production search
   quick_start.md specifies for production acquisitions (NOTE: it differs from
   the config the server was started with):
 
-      pirate_frb run offline_dedisperser -e $SWEEP/prod-dedisp.npz \
+      pirate_frb run offline_dedisperser -e $SWEEP/prod-dedisp.asdf \
           --snrmap-dir $PROD/prod-snrmaps $PROD/prod_stream_{date}_{time} \
           configs/dedispersion/chord_sb2.yml
-      pirate_frb run offline_grouper -e $SWEEP/prod-replay.npz $PROD/prod-snrmaps
+      pirate_frb run offline_grouper -e $SWEEP/prod-replay.asdf $PROD/prod-snrmaps
 
   The S/N maps are ~5 GB, so they go to $PROD on the local disk, not to
   $SWEEP, which is in the NFS home directory. Expect ~2 minutes for the
@@ -553,8 +554,8 @@ Repeat the whole step-5 exercise using the "Running a production search
   and offline configs differ:
 
       misc/ch_test/check-events.py --beam 100 \
-          --event-file $SWEEP/prod-dedisp.npz \
-          --replay-event-file $SWEEP/prod-replay.npz \
+          --event-file $SWEEP/prod-dedisp.asdf --snrmap-dir $PROD/prod-snrmaps \
+          --replay-event-file $SWEEP/prod-replay.asdf \
           --xengine-log LOGDIR/xengine.log
 
   A high-DM pulse sweeps MANY chunks at production scale, and one whose sweep
