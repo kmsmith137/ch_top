@@ -56,7 +56,7 @@ unless declared with py::arg), and the python-side method injections.
    include/ksgpu/Array.hpp), and the python-side injection files
    (ksgpu/ksgpu/pybind11_injections.py,
    pirate/pirate_frb/pybind11_injections.py, and any per-class injector
-   files such as pirate/pirate_frb/rpc/_FrbGrouper.py).
+   files such as pirate/pirate_frb/rpc/FrbGrouperServer.py).
 
 2. Partition into roughly 4-6 coherent chunks of comparable size (the
    converter layer should be its own chunk) and spawn one zero-context

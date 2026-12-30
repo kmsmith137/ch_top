@@ -37,7 +37,7 @@ filename differs from the class name (e.g. AssembledFrameAllocator lives in
 AssembledFrame.hpp, GpuDedisperser in Dedisperser.hpp) and for several
 pattern classes sharing one header. Expect on the order of 14 classes
 (Barrier, CudaEventRingbuf, SlabAllocator, BumpAllocator,
-AssembledFrameAllocator, FileWriter, Receiver, FrbServer, FrbGrouper,
+AssembledFrameAllocator, FileWriter, Receiver, FrbServer, FrbGrouperServer,
 GpuDedisperser, FakeXEngine, SimulatedFrameFactory, Hwtest, HwtestSender,
 ...); if you find far fewer, your grep is too narrow.
 

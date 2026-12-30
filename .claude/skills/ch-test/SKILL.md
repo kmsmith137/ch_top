@@ -278,7 +278,7 @@ server, so there is no grouper process:
     - fake X-engine: "FakeXEngine(s) running"
     - rpc_status:    "Running get_status"
   Re-derive them from the source if they have changed -- they live in
-  run_toy_sifter.py, src_lib/FrbGrouper.cpp, run_server.py,
+  run_toy_sifter.py, src_lib/FrbGrouperServer.cpp, run_server.py,
   run_fake_xengine.py and run_rpc_status.py. A marker that never arrives
   shows up as a supervisor timeout, so a stale marker is loud, not silent.
 

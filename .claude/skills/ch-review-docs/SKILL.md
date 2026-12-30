@@ -264,7 +264,7 @@ constructor to describe.
 Also note that a pybind11 class does NOT get its constructor args rendered in the
 autoclass heading -- `inspect.signature` cannot read a pybind `__init__`, so the
 page shows a bare `class Foo`. (Classes whose injector module defines a python
-`__init__`, e.g. BumpAllocator / SlabAllocator / FrbGrouper, DO show args.) So for
+`__init__`, e.g. BumpAllocator / SlabAllocator / FrbGrouperServer, DO show args.) So for
 a pybind11 class, do not assume the reader can see the signature: if the
 constructor is the answer, spell it out in the docstring.
 
