@@ -216,7 +216,7 @@ test.py also runs directly, which is easier to read when debugging one.
   it means the compiled pirate library is older than the python importing
   from it, i.e. step 1 did not really rebuild. Fix that and rerun. (This is
   what a skipped step 1 looks like here -- 12 of 14 checks died on
-  `cannot import name 'AssembledChunk'` -- so it is worth recognizing on
+  `cannot import name 'MsgpackFile'` -- so it is worth recognizing on
   sight rather than debugging as a broken port.)
 
 - Judging a numeric disagreement: each check states a tolerance and says
